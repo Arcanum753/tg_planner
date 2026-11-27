@@ -1,0 +1,690 @@
+const State = {
+  configured: false,
+  accounts: [],
+  accountId: localStorage.getItem("tp_account") || null,
+  dialogs: [],
+  tabs: [],
+  activeTab: null,
+  search: "",
+  adminOnly: localStorage.getItem("tp_admin_filter") === "1",
+};
+
+async function api(path, options = {}) {
+  const response = await fetch(path, options);
+  let data = {};
+  try {
+    data = await response.json();
+  } catch (err) {
+    data = {};
+  }
+  if (!response.ok || data.ok === false) {
+    const error = new Error(data.error || "Ошибка " + response.status);
+    error.floodWait = data.flood_wait || null;
+    throw error;
+  }
+  return data;
+}
+
+function apiJson(path, payload) {
+  return api(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+function toast(message, kind = "info") {
+  const root = document.getElementById("toast-root");
+  const item = document.createElement("div");
+  item.className = "toast " + kind;
+  item.textContent = message;
+  root.appendChild(item);
+  setTimeout(() => item.remove(), kind === "error" ? 7000 : 4000);
+}
+
+function reportError(err) {
+  toast(err.message || "Неизвестная ошибка", "error");
+}
+
+function esc(value) {
+  return String(value == null ? "" : value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function openModal(contentHtml, options = {}) {
+  const root = document.getElementById("modal-root");
+  const overlay = document.createElement("div");
+  overlay.className = "modal-overlay";
+  overlay.innerHTML = '<div class="modal' + (options.wide ? " modal-wide" : "") + '">' + contentHtml + "</div>";
+  root.appendChild(overlay);
+  const modal = overlay.firstElementChild;
+  const close = () => {
+    document.removeEventListener("keydown", onKey);
+    overlay.remove();
+  };
+  const requestClose = () => {
+    if (options.onClose) {
+      options.onClose(close);
+    } else {
+      close();
+    }
+  };
+  const onKey = (event) => {
+    if (event.key !== "Escape") return;
+    if (root.lastElementChild !== overlay) return;
+    event.preventDefault();
+    requestClose();
+  };
+  overlay.addEventListener("mousedown", (event) => {
+    if (event.target === overlay) requestClose();
+  });
+  document.addEventListener("keydown", onKey);
+  return { overlay, modal, close };
+}
+
+function confirmDialog(title, message, confirmLabel = "Удалить") {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value, close) => {
+      if (settled) return;
+      settled = true;
+      close();
+      resolve(value);
+    };
+    const handle = openModal(
+      '<div class="modal-title">' + esc(title) + '</div>' +
+      '<div class="modal-text">' + esc(message) + '</div>' +
+      '<div class="modal-actions">' +
+      '<button class="btn btn-ghost" data-act="cancel">Отмена</button>' +
+      '<button class="btn btn-danger" data-act="ok">' + esc(confirmLabel) + '</button>' +
+      '</div>',
+      { onClose: (close) => finish(false, close) }
+    );
+    handle.modal.querySelector('[data-act="cancel"]').onclick = () => finish(false, handle.close);
+    handle.modal.querySelector('[data-act="ok"]').onclick = () => finish(true, handle.close);
+  });
+}
+
+function getActiveTab() {
+  return State.tabs.find((tab) => tab.key === State.activeTab) || null;
+}
+
+function avatarHtml(name, url, small) {
+  const cls = "avatar" + (small ? " small" : "");
+  if (url) {
+    return '<span class="' + cls + '"><img src="' + esc(url) + '" alt=""></span>';
+  }
+  const initials = (name || "?").trim().split(/\s+/).slice(0, 2).map((part) => part[0].toUpperCase()).join("");
+  return '<span class="' + cls + '">' + esc(initials || "?") + '</span>';
+}
+
+async function loadAccounts(autoAuth = true) {
+  try {
+    const config = await api("/api/config");
+    State.configured = config.configured;
+    document.getElementById("config-banner").classList.toggle("hidden", config.configured);
+    if (!config.configured) {
+      renderAccountSelect();
+      renderChatList();
+      renderTabs();
+      Calendar.render();
+      if (autoAuth) openAccountModal();
+      return;
+    }
+    const data = await api("/api/accounts");
+    State.accounts = data.accounts;
+    if (!State.accounts.some((account) => account.id === State.accountId)) {
+      State.accountId = State.accounts.length ? State.accounts[0].id : null;
+    }
+    if (State.accountId) {
+      localStorage.setItem("tp_account", State.accountId);
+    }
+    renderAccountSelect();
+    if (State.accountId) {
+      await loadDialogs();
+    } else {
+      State.dialogs = [];
+      renderChatList();
+    }
+    renderTabs();
+    Calendar.render();
+    if (autoAuth && !State.accounts.length) {
+      openAccountModal();
+    }
+  } catch (err) {
+    reportError(err);
+  }
+}
+
+function renderAccountSelect() {
+  const select = document.getElementById("account-select");
+  select.innerHTML = "";
+  if (!State.accounts.length) {
+    const option = document.createElement("option");
+    option.textContent = "Нет аккаунтов";
+    select.appendChild(option);
+    return;
+  }
+  for (const account of State.accounts) {
+    const option = document.createElement("option");
+    option.value = account.id;
+    option.textContent = account.name + " (" + account.phone + ")" + (account.authorized ? "" : " — не авторизован");
+    option.selected = account.id === State.accountId;
+    select.appendChild(option);
+  }
+}
+
+async function loadDialogs(refresh = false) {
+  if (!State.accountId) return;
+  const data = await api("/api/accounts/" + State.accountId + "/dialogs" + (refresh ? "?refresh=1" : ""));
+  State.dialogs = data.dialogs;
+  renderChatList();
+}
+
+const LOCK_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+
+function renderChatList() {
+  const list = document.getElementById("chat-list");
+  list.innerHTML = "";
+  if (!State.configured) {
+    list.innerHTML = '<div class="chat-list-empty">Настройте .env, чтобы начать</div>';
+    return;
+  }
+  if (!State.accountId) {
+    list.innerHTML = '<div class="chat-list-empty">Добавьте аккаунт кнопкой «+»</div>';
+    return;
+  }
+  const query = State.search.trim().toLowerCase();
+  const visible = State.dialogs.filter((chat) => {
+    if (State.adminOnly && !chat.can_schedule) return false;
+    if (query && !chat.title.toLowerCase().includes(query)) return false;
+    return true;
+  });
+  if (!visible.length) {
+    list.innerHTML = '<div class="chat-list-empty">Чаты не найдены</div>';
+    return;
+  }
+  for (const chat of visible) {
+    const item = document.createElement("div");
+    item.className = "chat-item" + (chat.can_schedule ? "" : " locked");
+    item.title = chat.can_schedule ? "Двойной клик — открыть календарь" : "Отложенные посты недоступны в этом чате";
+    item.innerHTML =
+      avatarHtml(chat.title, null, false) +
+      '<span class="chat-title">' + esc(chat.title) + '</span>' +
+      (chat.can_schedule ? "" : '<span class="lock-icon">' + LOCK_SVG + '</span>');
+    item.addEventListener("dblclick", () => {
+      if (chat.can_schedule) {
+        openTab(chat);
+      } else {
+        toast("Недостаточно прав: отложка доступна создателю или админу с правом публикации, а также в «Избранном»", "warning");
+      }
+    });
+    list.appendChild(item);
+  }
+}
+
+function openTab(chat) {
+  const key = State.accountId + ":" + chat.id;
+  let tab = State.tabs.find((item) => item.key === key);
+  if (!tab) {
+    tab = {
+      key,
+      accountId: State.accountId,
+      chatId: chat.id,
+      title: chat.title,
+      posts: [],
+      loaded: false,
+    };
+    State.tabs.push(tab);
+  }
+  State.activeTab = key;
+  renderTabs();
+  Calendar.render();
+  loadTabPosts(tab);
+}
+
+async function loadTabPosts(tab) {
+  try {
+    const data = await api("/api/accounts/" + tab.accountId + "/chats/" + tab.chatId + "/scheduled");
+    tab.posts = data.posts;
+    tab.loaded = true;
+  } catch (err) {
+    reportError(err);
+  }
+  if (State.activeTab === tab.key) {
+    Calendar.render();
+  }
+}
+
+function reloadActiveTab() {
+  const tab = getActiveTab();
+  if (tab) loadTabPosts(tab);
+}
+
+async function deleteScheduledPost(tab, post) {
+  const ids = post.grouped_id
+    ? tab.posts.filter((item) => item.grouped_id === post.grouped_id).map((item) => item.id)
+    : [post.id];
+  const confirmed = await confirmDialog(
+    "Удалить пост?",
+    ids.length > 1
+      ? "Будет удалён весь альбом из " + ids.length + " сообщений без возможности восстановления."
+      : "Отложенный пост будет удалён без возможности восстановления.",
+    "Удалить"
+  );
+  if (!confirmed) return false;
+  try {
+    for (const id of ids) {
+      await apiJson("/api/posts/delete", {
+        account_id: tab.accountId,
+        chat_id: tab.chatId,
+        message_id: id,
+      });
+    }
+    toast("Пост удалён", "success");
+    reloadActiveTab();
+    return true;
+  } catch (err) {
+    reportError(err);
+    return false;
+  }
+}
+
+function closeTab(key) {
+  State.tabs = State.tabs.filter((tab) => tab.key !== key);
+  if (State.activeTab === key) {
+    State.activeTab = State.tabs.length ? State.tabs[State.tabs.length - 1].key : null;
+  }
+  renderTabs();
+  Calendar.render();
+}
+
+const CLOSE_SVG = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+
+function renderTabs() {
+  const container = document.getElementById("tabs");
+  container.innerHTML = "";
+  for (const tab of State.tabs) {
+    const element = document.createElement("div");
+    element.className = "tab" + (tab.key === State.activeTab ? " active" : "");
+    element.innerHTML =
+      '<span class="tab-title">' + esc(tab.title) + '</span>' +
+      '<button class="tab-close" title="Закрыть вкладку">' + CLOSE_SVG + '</button>';
+    element.addEventListener("click", () => {
+      State.activeTab = tab.key;
+      renderTabs();
+      Calendar.render();
+    });
+    element.querySelector(".tab-close").addEventListener("click", (event) => {
+      event.stopPropagation();
+      closeTab(tab.key);
+    });
+    container.appendChild(element);
+  }
+}
+
+function openAccountModal(prefillPhone) {
+  const apiBlock = State.configured ? "" :
+    '<div class="modal-section-title">Подключение к Telegram</div>' +
+    '<div class="field-row">' +
+    '<div class="field"><label>API_ID</label><input type="text" data-role="api-id" placeholder="1234567" autocomplete="off"></div>' +
+    '<div class="field"><label>API_HASH</label><input type="text" data-role="api-hash" placeholder="0123456789abcdef…" autocomplete="off"></div>' +
+    '</div>' +
+    '<div class="modal-text">API_ID и API_HASH создаются на my.telegram.org в разделе API development tools и сохраняются автоматически.</div>' +
+    '<div class="modal-section-title">Аккаунт</div>';
+  const handle = openModal(
+    '<div class="modal-title">Авторизация Telegram</div>' +
+    apiBlock +
+    '<div class="field">' +
+    '<label>Номер телефона в международном формате</label>' +
+    '<div class="field-inline">' +
+    '<input type="tel" data-role="phone" placeholder="+79001234567" autocomplete="off">' +
+    '<button class="btn btn-ghost" data-act="send-code">Получить код</button>' +
+    '</div>' +
+    '</div>' +
+    '<div class="field">' +
+    '<label>Код из Telegram</label>' +
+    '<input type="text" data-role="code" placeholder="12345" autocomplete="off">' +
+    '</div>' +
+    '<div class="field">' +
+    '<label>Пароль 2FA (если включён)</label>' +
+    '<input type="password" data-role="password" placeholder="Оставьте пустым, если пароля нет" autocomplete="off">' +
+    '</div>' +
+    '<div class="modal-text" data-role="status"></div>' +
+    '<div class="modal-actions">' +
+    '<button class="btn btn-ghost" data-act="cancel">Отмена</button>' +
+    '<button class="btn" data-act="login">Войти</button>' +
+    '</div>'
+  );
+  const modal = handle.modal;
+  const phoneInput = modal.querySelector('[data-role="phone"]');
+  const codeInput = modal.querySelector('[data-role="code"]');
+  const passwordInput = modal.querySelector('[data-role="password"]');
+  const status = modal.querySelector('[data-role="status"]');
+  const sendBtn = modal.querySelector('[data-act="send-code"]');
+  const loginBtn = modal.querySelector('[data-act="login"]');
+  let codeSent = false;
+  let needPassword = false;
+  let busy = false;
+
+  const setBusy = (value) => {
+    busy = value;
+    sendBtn.disabled = value;
+    loginBtn.disabled = value;
+  };
+
+  const finish = async () => {
+    toast("Аккаунт добавлен", "success");
+    handle.close();
+    await loadAccounts();
+  };
+
+  const sendCode = async () => {
+    if (busy) return;
+    const phone = phoneInput.value.trim();
+    if (!phone) {
+      toast("Введите номер телефона", "warning");
+      phoneInput.focus();
+      return;
+    }
+    setBusy(true);
+    status.textContent = "Отправляем код…";
+    try {
+      if (!State.configured) {
+        const apiId = modal.querySelector('[data-role="api-id"]').value.trim();
+        const apiHash = modal.querySelector('[data-role="api-hash"]').value.trim();
+        if (!apiId || !apiHash) {
+          toast("Заполните API_ID и API_HASH", "warning");
+          return;
+        }
+        await apiJson("/api/config", { api_id: apiId, api_hash: apiHash });
+        State.configured = true;
+        document.getElementById("config-banner").classList.add("hidden");
+      }
+      await apiJson("/api/accounts/start", { phone });
+      codeSent = true;
+      needPassword = false;
+      status.textContent = "Код отправлен в Telegram";
+      codeInput.focus();
+    } catch (err) {
+      status.textContent = "";
+      reportError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const login = async () => {
+    if (busy) return;
+    const phone = phoneInput.value.trim();
+    if (!phone) {
+      toast("Введите номер телефона", "warning");
+      phoneInput.focus();
+      return;
+    }
+    if (!codeSent) {
+      toast("Сначала нажмите «Получить код»", "warning");
+      return;
+    }
+    setBusy(true);
+    try {
+      if (needPassword) {
+        if (!passwordInput.value) {
+          toast("Введите пароль 2FA", "warning");
+          passwordInput.focus();
+          return;
+        }
+        status.textContent = "Проверяем пароль…";
+        await apiJson("/api/accounts/2fa", { phone, password: passwordInput.value });
+        await finish();
+        return;
+      }
+      const code = codeInput.value.trim();
+      if (!code) {
+        toast("Введите код из Telegram", "warning");
+        codeInput.focus();
+        return;
+      }
+      status.textContent = "Проверяем код…";
+      const data = await apiJson("/api/accounts/verify", { phone, code });
+      if (data.need_password) {
+        if (passwordInput.value) {
+          status.textContent = "Проверяем пароль…";
+          await apiJson("/api/accounts/2fa", { phone, password: passwordInput.value });
+          await finish();
+        } else {
+          needPassword = true;
+          status.textContent = "Аккаунт защищён паролем 2FA — введите пароль и нажмите «Войти»";
+          passwordInput.focus();
+        }
+      } else {
+        await finish();
+      }
+    } catch (err) {
+      status.textContent = "";
+      reportError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  sendBtn.onclick = sendCode;
+  loginBtn.onclick = login;
+  modal.querySelector('[data-act="cancel"]').onclick = handle.close;
+  phoneInput.addEventListener("input", () => {
+    codeSent = false;
+    needPassword = false;
+  });
+  phoneInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      sendCode();
+    }
+  });
+  [codeInput, passwordInput].forEach((input) => {
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        login();
+      }
+    });
+  });
+  if (prefillPhone) {
+    phoneInput.value = prefillPhone;
+  }
+  phoneInput.focus();
+}
+
+async function removeAccountById(accountId) {
+  const account = State.accounts.find((item) => item.id === accountId);
+  if (!account) {
+    toast("Аккаунт не найден", "warning");
+    return false;
+  }
+  const confirmed = await confirmDialog(
+    "Выйти и удалить аккаунт?",
+    "Будет выполнен выход из Telegram, сессия и аватар будут удалены с диска. Отложенные посты на сервере останутся.",
+    "Выйти и удалить"
+  );
+  if (!confirmed) return false;
+  try {
+    await api("/api/accounts/" + account.id, { method: "DELETE" });
+    State.tabs = State.tabs.filter((tab) => tab.accountId !== account.id);
+    if (!State.tabs.some((tab) => tab.key === State.activeTab)) {
+      State.activeTab = State.tabs.length ? State.tabs[0].key : null;
+    }
+    toast("Аккаунт удалён", "success");
+    await loadAccounts(false);
+    return true;
+  } catch (err) {
+    reportError(err);
+    return false;
+  }
+}
+
+async function removeCurrentAccount() {
+  if (!State.accountId) {
+    toast("Нет выбранного аккаунта", "warning");
+    return;
+  }
+  await removeAccountById(State.accountId);
+}
+
+function settingsAccountRow(account) {
+  return '<div class="settings-account" data-id="' + esc(account.id) + '">' +
+    avatarHtml(account.name, account.avatar, true) +
+    '<div class="settings-account-info">' +
+    '<div class="settings-account-name">' + esc(account.name) + '</div>' +
+    '<div class="settings-account-phone">' + esc(account.phone) +
+    (account.authorized ? "" : ' <span class="badge badge-warn">не авторизован</span>') +
+    '</div>' +
+    '</div>' +
+    (account.authorized ? "" : '<button class="btn btn-ghost" data-act="relogin">Войти</button>') +
+    '<button class="btn btn-danger" data-act="remove">Удалить</button>' +
+    '</div>';
+}
+
+async function openSettings() {
+  let config = { configured: false, api_id: "", api_hash: "" };
+  try {
+    config = await api("/api/config");
+  } catch (err) {
+    reportError(err);
+  }
+  const handle = openModal(
+    '<div class="modal-title">Настройки</div>' +
+    '<div class="modal-section-title">Подключение к Telegram</div>' +
+    '<div class="field-row">' +
+    '<div class="field"><label>API_ID</label><input type="text" data-role="api-id" autocomplete="off"></div>' +
+    '<div class="field"><label>API_HASH</label><input type="text" data-role="api-hash" autocomplete="off"></div>' +
+    '</div>' +
+    '<div><button class="btn btn-ghost" data-act="save-config">Сохранить подключение</button></div>' +
+    '<div class="modal-section-title">Аккаунты</div>' +
+    '<div data-role="accounts"></div>' +
+    '<div class="modal-actions">' +
+    '<button class="btn btn-ghost" data-act="add">Добавить аккаунт</button>' +
+    '<button class="btn" data-act="close">Закрыть</button>' +
+    '</div>',
+    { wide: true }
+  );
+  const modal = handle.modal;
+  modal.querySelector('[data-role="api-id"]').value = config.api_id || "";
+  modal.querySelector('[data-role="api-hash"]').value = config.api_hash || "";
+
+  const renderList = () => {
+    const holder = modal.querySelector('[data-role="accounts"]');
+    holder.innerHTML = State.accounts.length
+      ? State.accounts.map(settingsAccountRow).join("")
+      : '<div class="modal-text">Аккаунтов пока нет — добавьте первый.</div>';
+    holder.querySelectorAll(".settings-account").forEach((row) => {
+      const accountId = row.dataset.id;
+      const relogin = row.querySelector('[data-act="relogin"]');
+      if (relogin) {
+        relogin.onclick = () => {
+          const account = State.accounts.find((item) => item.id === accountId);
+          handle.close();
+          openAccountModal(account ? account.phone : "");
+        };
+      }
+      row.querySelector('[data-act="remove"]').onclick = async () => {
+        const removed = await removeAccountById(accountId);
+        if (removed) renderList();
+      };
+    });
+  };
+
+  modal.querySelector('[data-act="save-config"]').onclick = async () => {
+    const apiId = modal.querySelector('[data-role="api-id"]').value.trim();
+    const apiHash = modal.querySelector('[data-role="api-hash"]').value.trim();
+    try {
+      await apiJson("/api/config", { api_id: apiId, api_hash: apiHash });
+      State.configured = true;
+      document.getElementById("config-banner").classList.add("hidden");
+      toast("Подключение сохранено", "success");
+      await loadAccounts(false);
+      renderList();
+    } catch (err) {
+      reportError(err);
+    }
+  };
+  modal.querySelector('[data-act="add"]').onclick = () => {
+    handle.close();
+    openAccountModal();
+  };
+  modal.querySelector('[data-act="close"]').onclick = handle.close;
+  renderList();
+}
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute("data-theme", theme);
+  localStorage.setItem("tp_theme", theme);
+}
+
+function init() {
+  applyTheme(localStorage.getItem("tp_theme") || "dark");
+  const applySidebar = (collapsed) => {
+    document.body.classList.toggle("sidebar-collapsed", collapsed);
+    localStorage.setItem("tp_sidebar", collapsed ? "1" : "0");
+  };
+  document.getElementById("sidebar-collapse").addEventListener("click", () => applySidebar(true));
+  document.getElementById("sidebar-expand").addEventListener("click", () => applySidebar(false));
+  applySidebar(localStorage.getItem("tp_sidebar") === "1");
+  const splitter = document.getElementById("splitter");
+  const applyHoursWidth = (width) => {
+    document.documentElement.style.setProperty("--hours-w", width + "px");
+  };
+  const savedWidth = parseInt(localStorage.getItem("tp_hours_w") || "280", 10);
+  applyHoursWidth(Math.min(Math.max(savedWidth, 200), 600));
+  splitter.addEventListener("mousedown", (event) => {
+    event.preventDefault();
+    splitter.classList.add("active");
+    document.body.classList.add("resizing");
+    const onMove = (moveEvent) => {
+      applyHoursWidth(Math.min(Math.max(window.innerWidth - moveEvent.clientX, 200), 600));
+    };
+    const onUp = () => {
+      splitter.classList.remove("active");
+      document.body.classList.remove("resizing");
+      document.removeEventListener("mousemove", onMove);
+      document.removeEventListener("mouseup", onUp);
+      const current = parseInt(getComputedStyle(document.documentElement).getPropertyValue("--hours-w"), 10);
+      localStorage.setItem("tp_hours_w", String(current || 280));
+    };
+    document.addEventListener("mousemove", onMove);
+    document.addEventListener("mouseup", onUp);
+  });
+  document.getElementById("theme-toggle").addEventListener("click", () => {
+    const current = document.documentElement.getAttribute("data-theme");
+    applyTheme(current === "dark" ? "light" : "dark");
+  });
+  document.getElementById("account-select").addEventListener("change", async (event) => {
+    State.accountId = event.target.value;
+    localStorage.setItem("tp_account", State.accountId);
+    try {
+      await loadDialogs();
+    } catch (err) {
+      reportError(err);
+    }
+  });
+  document.getElementById("account-add").addEventListener("click", () => openAccountModal());
+  document.getElementById("account-remove").addEventListener("click", removeCurrentAccount);
+  document.getElementById("settings-btn").addEventListener("click", openSettings);
+  document.getElementById("chat-search").addEventListener("input", (event) => {
+    State.search = event.target.value;
+    renderChatList();
+  });
+  const adminFilter = document.getElementById("admin-filter");
+  adminFilter.checked = State.adminOnly;
+  adminFilter.addEventListener("change", () => {
+    State.adminOnly = adminFilter.checked;
+    localStorage.setItem("tp_admin_filter", State.adminOnly ? "1" : "0");
+    renderChatList();
+  });
+  Calendar.bind();
+  loadAccounts();
+}
+
+document.addEventListener("DOMContentLoaded", init);

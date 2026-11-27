@@ -1,0 +1,86 @@
+# AGENTS.md — Telegram Planner
+
+## Назначение
+
+Локальное offline-first SPA для управления нативными отложенными постами Telegram: мультиаккаунт,
+календарь День/Неделя/Месяц/Год, 24-часовая шкала дня с настраиваемой точностью, Drag & Drop файлов
+и постов, редактор с Markdown-разметкой. Без БД: источник истины — серверы Telegram.
+
+## Стек и запуск
+
+- Python 3.13, Flask 3, Telethon 1.46, python-dotenv.
+- Запуск: `python app.py` или `start.bat` (окно не закрывается). Адрес: http://127.0.0.1:5000, только 127.0.0.1.
+- Зависимости: `pip install -r requirements.txt`.
+- API_ID/API_HASH вводятся в UI (окно авторизации или настройки), приложение само пишет `.env`
+  через `POST /api/config`. Вручную править `.env` не требуется.
+- `sessions/`, `static/uploads/`, `static/avatars/`, `.env`, `__pycache__` — рантайм, в SVN не коммитятся.
+
+## Структура
+
+- `app.py` — Flask: REST API, статика, `api_view` (единый формат ошибок `{ok:false,error,flood_wait?}`).
+- `account_manager.py` — единый asyncio-loop в daemon-потоке, пул `TelegramClient`, `ServiceError`,
+  auth-flow телефон → код → 2FA, logout + удаление сессии/аватара, `configure()`.
+- `telegram_service.py` — диалоги с флагом `can_schedule`, `GetScheduledHistoryRequest`,
+  create/edit/delete/send-now/reschedule, маппинг entities и ошибок Telegram.
+- `markdown_parser.py` — кастомный Markdown ↔ entities (7 стилей + ссылки).
+- `templates/index.html` — разметка SPA, inline SVG, без внешних ресурсов.
+- `static/css/style.css` — палитры тёмная/светлая через `[data-theme]` и CSS-переменные, layout-grid.
+- `static/js/app.js` — состояние, API-клиент, аккаунты, настройки, вкладки, сайдбар, сплиттер.
+- `static/js/calendar.js` — виды календаря, DnD, шкала дня.
+- `static/js/editor.js` — модалка поста, форматирование, медиа, вставка из буфера.
+
+## Правила кода
+
+- Без комментариев в коде (жёсткое требование ТЗ) — ни в Python, ни в JS/CSS/HTML.
+- UI и сообщения об ошибках — на русском; код и имена — английские.
+- Никаких внешних сетевых запросов, CDN, внешних шрифтов/иконок: всё локально, SVG inline.
+- Все Telegram-вызовы — только через `AccountManager.run(coro)` (один event loop); синхронные HTTP-роуты
+  оборачивать в `@api_view`, кидать `ServiceError` с человекочитаемым текстом.
+- Загруженные файлы кладутся в `static/uploads/<uuid>/` и удаляются в `finally` (и при ошибках).
+- Лимиты Telegram: ≤10 файлов на сообщение, ≤100 отложенных постов на чат, горизонт ≤365 дней —
+  валидировать на фронте и на бэке.
+- Медиа отложенного поста не заменяется через edit: редактируются только текст/время; в editor.js
+  медиа в режиме редактирования read-only.
+
+## Критичные детали
+
+- Офсеты и длины entities в `markdown_parser.py` — в UTF-16 code units (суррогатные пары эмодзи = 2).
+  Любые изменения парсера проверять на эмодзи, вложенности, экранировании и round-trip.
+- Telethon 1.46: класс отправки сейчас — `messages.SendScheduledMessagesRequest` (не `SendScheduledRequest`);
+  `messages.EditMessageRequest` принимает `entities` (не `formatting_entities`) и `schedule_date` для переноса.
+  Перед использованием сверять сигнатуры установленной версии: `inspect.signature`.
+- `phone_code_hash` хранится только в памяти (`AccountManager.code_hashes`), не персистится.
+- `account_id` = имя файла сессии = цифры телефона без `+`.
+- Альбомы: фото+видео уходят одним альбомом, документы — отдельным; caption только у первого альбома.
+- Месяц: клик по числу только выбирает день (обновляет шкалу справа), модалку не открывает.
+  Создание поста — DnD, виды День/Неделя или шкала дня.
+- Шкала дня всегда 24 строки; точность 30/20/15/10/5 делит строку часа на столбцы, клик/drop
+  в ячейке = точное время её начала.
+- Ctrl+V в модалке нового поста добавляет картинки из буфера (если в буфере нет текста).
+
+## Состояние UI (localStorage)
+
+`tp_theme`, `tp_account`, `tp_admin_filter`, `tp_view`, `tp_precision`, `tp_sidebar`, `tp_hours_w`.
+
+## Проверка перед коммитом
+
+```
+python -m py_compile app.py account_manager.py telegram_service.py markdown_parser.py
+pip install esprima
+python -c "import esprima, io; [esprima.parseScript(io.open('static/js/'+f, encoding='utf-8').read(), {'tolerant': False}) for f in ['app.js','calendar.js','editor.js']]; print('js OK')"
+python app.py
+```
+
+Смоук: `GET /api/config`, `GET /`, статика `/static/js/*.js`, `/static/css/style.css`. Проверить также,
+что все `getElementById` из JS присутствуют в `templates/index.html`.
+
+Юнит-проверки `markdown_parser` (вручную или скриптом): каждый из 7 стилей, вложенность, эмодзи/суррогаты,
+экранирование `\`, незакрытые маркеры, round-trip `entities_to_markdown` → `parse_markdown`,
+неподдерживаемые entity не теряют текст.
+
+## SVN
+
+- Рабочая копия: `D:\projects` (репозиторий `file:///D:/nextcloud/svn_repository`), проект — `tg_planner_py`.
+- Исключения настроены через `svn:ignore` (`.env`, `sessions`, `static/uploads`, `static/avatars`,
+  `__pycache__`, `*.session`, `*.session-journal`). Новые файлы добавлять явно: `svn add <path>`.
+- Коммит только по запросу пользователя, с описательным сообщением на русском.

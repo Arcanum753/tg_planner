@@ -1,0 +1,10 @@
+.env
+sessions/
+*.session
+*.session-journal
+static/uploads/
+static/avatars/
+static/thumbs/
+__pycache__/
+venv/
+*.pyc
