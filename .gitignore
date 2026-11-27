@@ -8,3 +8,4 @@ static/thumbs/
 __pycache__/
 venv/
 *.pyc
+grids.json

@@ -283,6 +283,7 @@ const Editor = {
         }
         revokeUrls();
         handle.close();
+        notifyChannelChanged(tab.accountId, tab.chatId);
         reloadActiveTab();
       } catch (err) {
         reportError(err);
@@ -304,6 +305,7 @@ const Editor = {
         toast("Пост отправлен", "success");
         revokeUrls();
         handle.close();
+        notifyChannelChanged(tab.accountId, tab.chatId);
         reloadActiveTab();
       } catch (err) {
         reportError(err);

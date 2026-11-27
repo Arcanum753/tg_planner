@@ -8,6 +8,7 @@ from flask import Flask, jsonify, render_template, request
 from werkzeug.utils import secure_filename
 
 from account_manager import AccountManager, ServiceError
+from grids_service import GridsStore
 from telegram_service import MAX_FILES, TelegramService
 
 load_dotenv()
@@ -30,6 +31,7 @@ manager = AccountManager(
     AVATARS_DIR,
 )
 service = TelegramService(manager, THUMBS_DIR)
+grids_store = GridsStore(os.path.join(BASE_DIR, "grids.json"))
 manager.start()
 
 app = Flask(__name__)
@@ -137,6 +139,36 @@ def verify_password():
 def remove_account(account_id):
     require_configured()
     return ok(manager.remove_account(account_id))
+
+
+@app.route("/api/grids")
+@api_view
+def list_grids():
+    return ok({"grids": grids_store.list()})
+
+
+@app.route("/api/grids", methods=["POST"])
+@api_view
+def create_grid():
+    return ok({"grid": grids_store.create(request.get_json(force=True, silent=True))})
+
+
+@app.route("/api/grids/<grid_id>", methods=["PUT"])
+@api_view
+def update_grid(grid_id):
+    grid = grids_store.update(grid_id, request.get_json(force=True, silent=True))
+    if grid is None:
+        return fail("Сетка не найдена", status=404)
+    return ok({"grid": grid})
+
+
+@app.route("/api/grids/<grid_id>", methods=["DELETE"])
+@api_view
+def delete_grid(grid_id):
+    result = grids_store.delete(grid_id)
+    if result is None:
+        return fail("Сетка не найдена", status=404)
+    return ok(result)
 
 
 @app.route("/api/accounts/<account_id>/dialogs")

@@ -4,7 +4,8 @@
 
 Локальное offline-first SPA для управления нативными отложенными постами Telegram: мультиаккаунт,
 календарь День/Неделя/Месяц/Год, 24-часовая шкала дня с настраиваемой точностью, Drag & Drop файлов
-и постов, редактор с Markdown-разметкой. Без БД: источник истины — серверы Telegram.
+и постов, редактор с Markdown-разметкой, сетки-расписания с шагом и диапазоном времени. Без БД:
+источник истины — серверы Telegram; `grids.json` хранит только параметры сеток.
 
 ## Стек и запуск
 
@@ -13,7 +14,8 @@
 - Зависимости: `pip install -r requirements.txt`.
 - API_ID/API_HASH вводятся в UI (окно авторизации или настройки), приложение само пишет `.env`
   через `POST /api/config`. Вручную править `.env` не требуется.
-- `sessions/`, `static/uploads/`, `static/avatars/`, `.env`, `__pycache__` — рантайм, в SVN не коммитятся.
+- `sessions/`, `static/uploads/`, `static/avatars/`, `static/thumbs/`, `grids.json`, `.env`, `__pycache__` —
+  рантайм, в SVN не коммитятся.
 
 ## Структура
 
@@ -22,12 +24,14 @@
   auth-flow телефон → код → 2FA, logout + удаление сессии/аватара, `configure()`.
 - `telegram_service.py` — диалоги с флагом `can_schedule`, `GetScheduledHistoryRequest`,
   create/edit/delete/send-now/reschedule, маппинг entities и ошибок Telegram.
+- `grids_service.py` — локальное хранилище сеток: валидация, частичное обновление, атомарная запись.
 - `markdown_parser.py` — кастомный Markdown ↔ entities (7 стилей + ссылки).
 - `templates/index.html` — разметка SPA, inline SVG, без внешних ресурсов.
 - `static/css/style.css` — палитры тёмная/светлая через `[data-theme]` и CSS-переменные, layout-grid.
 - `static/js/app.js` — состояние, API-клиент, аккаунты, настройки, вкладки, сайдбар, сплиттер.
 - `static/js/calendar.js` — виды календаря, DnD, шкала дня.
 - `static/js/editor.js` — модалка поста, форматирование, медиа, вставка из буфера.
+- `static/js/grids.js` — вкладка «Сетка», карточки, слоты, drop-зона, кэши отложки и диалогов.
 
 ## Правила кода
 
@@ -39,6 +43,8 @@
 - Загруженные файлы кладутся в `static/uploads/<uuid>/` и удаляются в `finally` (и при ошибках).
 - Лимиты Telegram: ≤10 файлов на сообщение, ≤100 отложенных постов на чат, горизонт ≤365 дней —
   валидировать на фронте и на бэке.
+- Сетки: пост занимает слот `floor((postMinutes - startMinutes) / step)`; альбом считается одним
+  слотом; недоступны занятые и прошедшие слоты; кандидат — `slots[count(unavailable)]`.
 - Медиа отложенного поста не заменяется через edit: редактируются только текст/время; в editor.js
   медиа в режиме редактирования read-only.
 
@@ -57,6 +63,10 @@
 - Шкала дня всегда 24 строки; точность 30/20/15/10/5 делит строку часа на столбцы, клик/drop
   в ячейке = точное время её начала.
 - Ctrl+V в модалке нового поста добавляет картинки из буфера (если в буфере нет текста).
+- Сетки: смена даты/канала и «Обновить слоты» перечитывают отложку из Telegram; смена времени/шага
+  только пересчитывает слоты из кэша. После любой мутации постов вызывать `notifyChannelChanged`.
+- `grids.json` — только параметры сеток, не отложка. Повреждённый файл читается как пустой и
+  перезаписывается при следующем изменении; запись атомарная под `threading.Lock`.
 
 ## Состояние UI (localStorage)
 
@@ -65,14 +75,14 @@
 ## Проверка перед коммитом
 
 ```
-python -m py_compile app.py account_manager.py telegram_service.py markdown_parser.py
+python -m py_compile app.py account_manager.py telegram_service.py markdown_parser.py grids_service.py
 pip install esprima
-python -c "import esprima, io; [esprima.parseScript(io.open('static/js/'+f, encoding='utf-8').read(), {'tolerant': False}) for f in ['app.js','calendar.js','editor.js']]; print('js OK')"
+python -c "import esprima, io; [esprima.parseScript(io.open('static/js/'+f, encoding='utf-8').read(), {'tolerant': False}) for f in ['app.js','calendar.js','editor.js','grids.js']]; print('js OK')"
 python app.py
 ```
 
-Смоук: `GET /api/config`, `GET /`, статика `/static/js/*.js`, `/static/css/style.css`. Проверить также,
-что все `getElementById` из JS присутствуют в `templates/index.html`.
+Смоук: `GET /api/config`, `GET /`, `GET /api/grids`, статика `/static/js/*.js`, `/static/css/style.css`.
+Проверить также, что все `getElementById` из JS присутствуют в `templates/index.html`.
 
 Юнит-проверки `markdown_parser` (вручную или скриптом): каждый из 7 стилей, вложенность, эмодзи/суррогаты,
 экранирование `\`, незакрытые маркеры, round-trip `entities_to_markdown` → `parse_markdown`,
@@ -82,5 +92,5 @@ python app.py
 
 - Рабочая копия: `D:\projects` (репозиторий `file:///D:/nextcloud/svn_repository`), проект — `tg_planner_py`.
 - Исключения настроены через `svn:ignore` (`.env`, `sessions`, `static/uploads`, `static/avatars`,
-  `__pycache__`, `*.session`, `*.session-journal`). Новые файлы добавлять явно: `svn add <path>`.
+  `grids.json`, `__pycache__`, `*.session`, `*.session-journal`). Новые файлы добавлять явно: `svn add <path>`.
 - Коммит только по запросу пользователя, с описательным сообщением на русском.

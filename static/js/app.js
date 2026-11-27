@@ -112,6 +112,31 @@ function getActiveTab() {
   return State.tabs.find((tab) => tab.key === State.activeTab) || null;
 }
 
+const GRIDS_TAB_KEY = "__grids__";
+const GRIDS_TAB_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>';
+
+function isGridsActive() {
+  return State.activeTab === GRIDS_TAB_KEY;
+}
+
+function refreshMainView() {
+  const active = isGridsActive();
+  document.body.classList.toggle("grids-mode", active);
+  document.getElementById("grids-view").classList.toggle("hidden", !active);
+  if (typeof Grids !== "undefined") {
+    Grids.setActive(active);
+  }
+  if (!active) {
+    Calendar.render();
+  }
+}
+
+function notifyChannelChanged(accountId, chatId) {
+  if (typeof Grids !== "undefined") {
+    Grids.onChannelChanged(accountId, chatId);
+  }
+}
+
 function avatarHtml(name, url, small) {
   const cls = "avatar" + (small ? " small" : "");
   if (url) {
@@ -130,7 +155,7 @@ async function loadAccounts(autoAuth = true) {
       renderAccountSelect();
       renderChatList();
       renderTabs();
-      Calendar.render();
+      refreshMainView();
       if (autoAuth) openAccountModal();
       return;
     }
@@ -150,7 +175,7 @@ async function loadAccounts(autoAuth = true) {
       renderChatList();
     }
     renderTabs();
-    Calendar.render();
+    refreshMainView();
     if (autoAuth && !State.accounts.length) {
       openAccountModal();
     }
@@ -242,7 +267,7 @@ function openTab(chat) {
   }
   State.activeTab = key;
   renderTabs();
-  Calendar.render();
+  refreshMainView();
   loadTabPosts(tab);
 }
 
@@ -284,6 +309,7 @@ async function deleteScheduledPost(tab, post) {
         message_id: id,
       });
     }
+    notifyChannelChanged(tab.accountId, tab.chatId);
     toast("Пост удалён", "success");
     reloadActiveTab();
     return true;
@@ -299,7 +325,7 @@ function closeTab(key) {
     State.activeTab = State.tabs.length ? State.tabs[State.tabs.length - 1].key : null;
   }
   renderTabs();
-  Calendar.render();
+  refreshMainView();
 }
 
 const CLOSE_SVG = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
@@ -307,6 +333,15 @@ const CLOSE_SVG = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" s
 function renderTabs() {
   const container = document.getElementById("tabs");
   container.innerHTML = "";
+  const gridsTab = document.createElement("div");
+  gridsTab.className = "tab tab-system" + (isGridsActive() ? " active" : "");
+  gridsTab.innerHTML = '<span class="tab-icon">' + GRIDS_TAB_ICON + '</span><span class="tab-title">Сетка</span>';
+  gridsTab.addEventListener("click", () => {
+    State.activeTab = GRIDS_TAB_KEY;
+    renderTabs();
+    refreshMainView();
+  });
+  container.appendChild(gridsTab);
   for (const tab of State.tabs) {
     const element = document.createElement("div");
     element.className = "tab" + (tab.key === State.activeTab ? " active" : "");
@@ -316,12 +351,15 @@ function renderTabs() {
     element.addEventListener("click", () => {
       State.activeTab = tab.key;
       renderTabs();
-      Calendar.render();
+      refreshMainView();
     });
-    element.querySelector(".tab-close").addEventListener("click", (event) => {
-      event.stopPropagation();
-      closeTab(tab.key);
-    });
+    const closeButton = element.querySelector(".tab-close");
+    if (closeButton) {
+      closeButton.addEventListener("click", (event) => {
+        event.stopPropagation();
+        closeTab(tab.key);
+      });
+    }
     container.appendChild(element);
   }
 }
@@ -513,8 +551,11 @@ async function removeAccountById(accountId) {
   try {
     await api("/api/accounts/" + account.id, { method: "DELETE" });
     State.tabs = State.tabs.filter((tab) => tab.accountId !== account.id);
-    if (!State.tabs.some((tab) => tab.key === State.activeTab)) {
+    if (State.activeTab !== GRIDS_TAB_KEY && !State.tabs.some((tab) => tab.key === State.activeTab)) {
       State.activeTab = State.tabs.length ? State.tabs[0].key : null;
+    }
+    if (typeof Grids !== "undefined") {
+      Grids.onAccountRemoved(account.id);
     }
     toast("Аккаунт удалён", "success");
     await loadAccounts(false);
@@ -665,6 +706,9 @@ function init() {
     localStorage.setItem("tp_account", State.accountId);
     try {
       await loadDialogs();
+      if (typeof Grids !== "undefined" && isGridsActive()) {
+        Grids.setActive(true);
+      }
     } catch (err) {
       reportError(err);
     }
@@ -684,6 +728,9 @@ function init() {
     renderChatList();
   });
   Calendar.bind();
+  if (typeof Grids !== "undefined") {
+    Grids.init();
+  }
   loadAccounts();
 }
 

@@ -204,6 +204,7 @@ const Calendar = {
         timestamp,
       });
       toast("Пост перенесён на " + new Date(timestamp * 1000).toLocaleString("ru-RU"), "success");
+      notifyChannelChanged(payload.accountId, payload.chatId);
       reloadActiveTab();
     } catch (err) {
       reportError(err);
@@ -228,6 +229,7 @@ const Calendar = {
   },
 
   render() {
+    if (isGridsActive()) return;
     const tab = getActiveTab();
     const toolbar = document.getElementById("toolbar");
     const calendar = document.getElementById("calendar");
