@@ -75,7 +75,12 @@
   </main>
   <div id="splitter" class="splitter" title="Перетащите, чтобы изменить ширину шкалы дня"></div>
   <aside id="hours-panel">
-    <div class="hours-title" id="hours-title">Шкала дня</div>
+    <div class="hours-head">
+      <div class="hours-title" id="hours-title">Шкала дня</div>
+      <button id="hours-side" class="icon-btn" title="Поменять местами с календарём">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h13M17 8l-3-3M17 8l-3 3"/><path d="M20 16H7M7 16l3-3M7 16l3 3"/></svg>
+      </button>
+    </div>
     <div class="precision-switch" id="precision-switch">
       <button data-precision="60" title="Шаг 60 минут">60м</button>
       <button data-precision="30" title="Шаг 30 минут">30м</button>

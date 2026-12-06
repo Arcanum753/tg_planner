@@ -80,16 +80,30 @@ body.grids-mode #calendar,
 body.grids-mode #empty-state,
 body.grids-mode #splitter,
 body.grids-mode #hours-panel { display: none; }
+body.hours-left:not(.grids-mode) #app {
+  grid-template-columns: 300px var(--hours-w, 280px) 6px minmax(0, 1fr);
+}
+body.sidebar-collapsed.hours-left:not(.grids-mode) #app {
+  grid-template-columns: 44px var(--hours-w, 280px) 6px minmax(0, 1fr);
+}
+body.hours-left:not(.grids-mode) #hours-panel {
+  grid-column: 2;
+  border-left: none;
+  border-right: 1px solid var(--border);
+}
+body.hours-left:not(.grids-mode) #main { grid-column: 4; }
 #sidebar-expand { display: none; }
 body.sidebar-collapsed #sidebar { padding: 8px 4px; align-items: center; }
 body.sidebar-collapsed #sidebar > *:not(#sidebar-expand) { display: none; }
 body.sidebar-collapsed #sidebar-expand { display: inline-flex; }
 
-.splitter { cursor: col-resize; background: var(--border); }
+.splitter { grid-column: 3; grid-row: 1; cursor: col-resize; background: var(--border); }
 .splitter:hover, .splitter.active { background: var(--accent); }
 body.resizing { user-select: none; cursor: col-resize; }
 
 #sidebar {
+  grid-column: 1;
+  grid-row: 1;
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border);
   display: flex;
@@ -187,7 +201,38 @@ html[data-theme="light"] .icon-moon { display: none; }
   user-select: none;
 }
 .chat-item:hover { background: var(--bg-hover); }
+.chat-item.active { background: var(--bg-active); }
 .chat-item.locked { opacity: 0.45; }
+.chat-avatar { position: relative; flex: none; display: inline-flex; }
+.chat-type {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border-soft);
+  color: var(--text-hint);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.chat-type svg { width: 9px; height: 9px; }
+.chat-badge {
+  flex: none;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
 .chat-item .chat-title {
   flex: 1;
   min-width: 0;
@@ -216,7 +261,7 @@ html[data-theme="light"] .icon-moon { display: none; }
 
 .chat-list-empty { color: var(--text-hint); font-size: 13px; padding: 14px 8px; text-align: center; }
 
-#main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+#main { grid-column: 2; grid-row: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 
 .tabs {
   display: flex;
@@ -437,13 +482,16 @@ html[data-theme="light"] .icon-moon { display: none; }
 .grid-footer.warning { color: var(--warning); }
 
 #hours-panel {
+  grid-column: 4;
+  grid-row: 1;
   background: var(--bg-sidebar);
   border-left: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   min-height: 0;
 }
-.hours-title { padding: 12px 12px 8px; font-weight: 600; font-size: 13.5px; color: var(--text-hint); flex: none; }
+.hours-head { display: flex; align-items: center; gap: 6px; padding: 10px 8px 4px 12px; flex: none; }
+.hours-title { flex: 1; min-width: 0; font-weight: 600; font-size: 13.5px; color: var(--text-hint); }
 .precision-switch { display: flex; gap: 3px; padding: 0 10px 8px; flex: none; flex-wrap: wrap; }
 .precision-switch button { font-size: 11px; padding: 3px 7px; border-radius: 6px; background: var(--bg-input); color: var(--text-hint); }
 .precision-switch button:hover { background: var(--bg-hover); color: var(--text); }

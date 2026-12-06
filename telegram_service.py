@@ -1,3 +1,4 @@
+import asyncio
 import os
 import shutil
 import time
@@ -31,6 +32,8 @@ from markdown_parser import entities_to_markdown, parse_markdown
 
 MAX_FILES = 10
 MAX_SCHEDULE_DAYS = 365
+SUMMARY_TTL = 120
+SUMMARY_CONCURRENCY = 4
 
 VISUAL_EXTENSIONS = {
     ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp",
@@ -79,6 +82,29 @@ def is_visual(path):
     return os.path.splitext(path)[1].lower() in VISUAL_EXTENSIONS
 
 
+def created_ids(results):
+    ids = []
+    for result in results:
+        if isinstance(result, (list, tuple)):
+            ids.extend(message.id for message in result)
+        else:
+            ids.append(result.id)
+    return ids
+
+
+def summarize_messages(messages):
+    groups = set()
+    nearest = None
+    for message in messages:
+        if type(message).__name__ == "MessageEmpty":
+            continue
+        groups.add(("g", message.grouped_id) if message.grouped_id else ("m", message.id))
+        stamp = int(message.date.timestamp())
+        if nearest is None or stamp < nearest:
+            nearest = stamp
+    return len(groups), nearest
+
+
 def friendly_message(exc):
     if isinstance(exc, FloodWaitError):
         return flood_message(exc.seconds)
@@ -110,6 +136,7 @@ class TelegramService:
         self.manager = manager
         self.thumbs_dir = thumbs_dir
         self.dialogs_cache = {}
+        self.summary_cache = {}
 
     def _call(self, coro, timeout=180):
         try:
@@ -193,6 +220,47 @@ class TelegramService:
         posts.sort(key=lambda post: (post["timestamp"], post["id"]))
         return posts
 
+    def get_scheduled_summary(self, account_id, refresh=False, chat_id=None):
+        cached = self.summary_cache.get(account_id)
+        fresh = cached and time.time() - cached["fetched"] <= SUMMARY_TTL
+        if chat_id is not None:
+            if not refresh and fresh:
+                items = [item for item in cached["items"] if item["chat_id"] == chat_id]
+                if items:
+                    return items
+            return self._call(self._collect_chat_summary(account_id, chat_id), timeout=180)
+        if not refresh and fresh:
+            return cached["items"]
+        return self._call(self._collect_summary(account_id), timeout=600)
+
+    async def _collect_summary(self, account_id):
+        client = self.manager.get_client(account_id)
+        dialogs = self.dialogs_cache.get(account_id)
+        if dialogs is None:
+            dialogs = await self._get_dialogs(account_id)
+            self.dialogs_cache[account_id] = dialogs
+        chats = [chat for chat in dialogs if chat["can_schedule"]]
+        semaphore = asyncio.Semaphore(SUMMARY_CONCURRENCY)
+
+        async def collect(chat):
+            async with semaphore:
+                peer = await client.get_input_entity(chat["id"])
+                history = await client(functions.messages.GetScheduledHistoryRequest(peer=peer, hash=0))
+                count, nearest = summarize_messages(history.messages)
+                return {"chat_id": chat["id"], "count": count, "nearest": nearest}
+
+        results = await asyncio.gather(*(collect(chat) for chat in chats), return_exceptions=True)
+        items = [item for item in results if not isinstance(item, BaseException)]
+        self.summary_cache[account_id] = {"fetched": time.time(), "items": items}
+        return items
+
+    async def _collect_chat_summary(self, account_id, chat_id):
+        client = self.manager.get_client(account_id)
+        peer = await client.get_input_entity(chat_id)
+        history = await client(functions.messages.GetScheduledHistoryRequest(peer=peer, hash=0))
+        count, nearest = summarize_messages(history.messages)
+        return [{"chat_id": chat_id, "count": count, "nearest": nearest}]
+
     async def _ensure_thumb(self, client, prefix, message):
         media = message.media
         if media is None:
@@ -245,6 +313,7 @@ class TelegramService:
                 timeout=1800,
             )
         finally:
+            self.summary_cache.pop(account_id, None)
             if upload_dir and os.path.isdir(upload_dir):
                 shutil.rmtree(upload_dir, ignore_errors=True)
 
@@ -277,11 +346,14 @@ class TelegramService:
                 peer, plain, formatting_entities=formatting,
                 schedule=timestamp, silent=silent, link_preview=False,
             ))
-        return {"created": [message.id for message in sent]}
+        return {"created": created_ids(sent)}
 
     def edit_post(self, account_id, chat_id, message_id, text, timestamp):
         validate_timestamp(timestamp)
-        return self._call(self._edit_post(account_id, chat_id, message_id, text, timestamp))
+        try:
+            return self._call(self._edit_post(account_id, chat_id, message_id, text, timestamp))
+        finally:
+            self.summary_cache.pop(account_id, None)
 
     async def _edit_post(self, account_id, chat_id, message_id, text, timestamp):
         client = self.manager.get_client(account_id)
@@ -295,7 +367,10 @@ class TelegramService:
         return {"edited": message_id}
 
     def delete_post(self, account_id, chat_id, message_id):
-        return self._call(self._delete_post(account_id, chat_id, message_id))
+        try:
+            return self._call(self._delete_post(account_id, chat_id, message_id))
+        finally:
+            self.summary_cache.pop(account_id, None)
 
     async def _delete_post(self, account_id, chat_id, message_id):
         client = self.manager.get_client(account_id)
@@ -304,7 +379,10 @@ class TelegramService:
         return {"deleted": message_id}
 
     def send_now(self, account_id, chat_id, message_id):
-        return self._call(self._send_now(account_id, chat_id, message_id))
+        try:
+            return self._call(self._send_now(account_id, chat_id, message_id))
+        finally:
+            self.summary_cache.pop(account_id, None)
 
     async def _send_now(self, account_id, chat_id, message_id):
         client = self.manager.get_client(account_id)
@@ -314,7 +392,10 @@ class TelegramService:
 
     def reschedule(self, account_id, chat_id, message_id, timestamp):
         validate_timestamp(timestamp)
-        return self._call(self._reschedule(account_id, chat_id, message_id, timestamp))
+        try:
+            return self._call(self._reschedule(account_id, chat_id, message_id, timestamp))
+        finally:
+            self.summary_cache.pop(account_id, None)
 
     async def _reschedule(self, account_id, chat_id, message_id, timestamp):
         client = self.manager.get_client(account_id)

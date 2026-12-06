@@ -6,7 +6,9 @@ const State = {
   tabs: [],
   activeTab: null,
   search: "",
-  adminOnly: localStorage.getItem("tp_admin_filter") === "1",
+  adminOnly: localStorage.getItem("tp_admin_filter") !== "0",
+  openOnDoubleClick: localStorage.getItem("tp_dblclick") === "1",
+  scheduledSummary: new Map(),
 };
 
 async function api(path, options = {}) {
@@ -135,6 +137,19 @@ function notifyChannelChanged(accountId, chatId) {
   if (typeof Grids !== "undefined") {
     Grids.onChannelChanged(accountId, chatId);
   }
+  refreshChatSummary(accountId, chatId);
+}
+
+function refreshChatSummary(accountId, chatId) {
+  if (!accountId || chatId === null || chatId === undefined || chatId === "") return;
+  const key = summaryKey(accountId, chatId);
+  api("/api/accounts/" + encodeURIComponent(accountId) + "/scheduled-summary?chat_id=" + encodeURIComponent(chatId))
+    .then((data) => {
+      const items = Array.isArray(data.summary) ? data.summary : [];
+      if (items.length) State.scheduledSummary.set(key, items[0]);
+      if (String(State.accountId) === String(accountId)) renderChatList();
+    })
+    .catch(() => {});
 }
 
 function avatarHtml(name, url, small) {
@@ -144,6 +159,53 @@ function avatarHtml(name, url, small) {
   }
   const initials = (name || "?").trim().split(/\s+/).slice(0, 2).map((part) => part[0].toUpperCase()).join("");
   return '<span class="' + cls + '">' + esc(initials || "?") + '</span>';
+}
+
+const CHAT_TYPE_NAMES = {
+  channel: "Канал",
+  supergroup: "Супергруппа",
+  group: "Группа",
+  private: "Личный чат",
+  bot: "Бот",
+  saved: "Избранное",
+};
+
+const CHAT_TYPE_ICONS = {
+  channel: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4h3l4 4V6L7 10H4z"/><path d="M15 9a4 4 0 0 1 0 6"/></svg>',
+  supergroup: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3"/><path d="M3 19a6 6 0 0 1 12 0"/><circle cx="17" cy="9" r="2.4"/><path d="M15 19a5 5 0 0 1 6-4.9"/></svg>',
+  group: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3"/><path d="M3 19a6 6 0 0 1 12 0"/><path d="M16 6a3 3 0 0 1 0 6"/><path d="M18 19a6 6 0 0 0-2-4.5"/></svg>',
+  private: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>',
+  bot: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="8" width="14" height="10" rx="3"/><path d="M12 4v4"/><circle cx="9.5" cy="13" r="1"/><circle cx="14.5" cy="13" r="1"/></svg>',
+  saved: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1z"/></svg>',
+};
+
+function summaryKey(accountId, chatId) {
+  return String(accountId) + ":" + String(chatId);
+}
+
+function scheduledCount(posts) {
+  const keys = new Set();
+  for (const post of posts || []) {
+    keys.add(post.grouped_id ? "g" + post.grouped_id : "m" + post.id);
+  }
+  return keys.size;
+}
+
+function summaryText(summary) {
+  if (!summary || !summary.count) return "";
+  if (!summary.nearest) return "Отложенных постов: " + summary.count;
+  const nearest = new Date(summary.nearest * 1000);
+  return "Отложенных постов: " + summary.count + " · ближайший " +
+    nearest.getDate() + " " + MONTHS_GEN[nearest.getMonth()] + " " + Calendar.fmtTime(summary.nearest);
+}
+
+function chatAvatarHtml(chat) {
+  const icon = CHAT_TYPE_ICONS[chat.type] || "";
+  const name = CHAT_TYPE_NAMES[chat.type] || "";
+  return '<span class="chat-avatar">' +
+    avatarHtml(chat.title, null, false) +
+    (icon ? '<span class="chat-type" title="' + esc(name) + '">' + icon + '</span>' : "") +
+    '</span>';
 }
 
 async function loadAccounts(autoAuth = true) {
@@ -207,6 +269,40 @@ async function loadDialogs(refresh = false) {
   const data = await api("/api/accounts/" + State.accountId + "/dialogs" + (refresh ? "?refresh=1" : ""));
   State.dialogs = data.dialogs;
   renderChatList();
+  loadScheduledSummary(State.accountId, refresh);
+}
+
+async function loadScheduledSummary(accountId, refresh) {
+  if (!accountId) return;
+  try {
+    const data = await api(
+      "/api/accounts/" + encodeURIComponent(accountId) + "/scheduled-summary" + (refresh ? "?refresh=1" : "")
+    );
+    const items = Array.isArray(data.summary) ? data.summary : [];
+    const prefix = String(accountId) + ":";
+    const seen = new Set();
+    for (const item of items) {
+      const key = summaryKey(accountId, item.chat_id);
+      seen.add(key);
+      State.scheduledSummary.set(key, item);
+    }
+    for (const key of Array.from(State.scheduledSummary.keys())) {
+      if (key.indexOf(prefix) === 0 && !seen.has(key)) State.scheduledSummary.delete(key);
+    }
+    if (String(State.accountId) === String(accountId)) renderChatList();
+  } catch (err) {
+    reportError(err);
+  }
+}
+
+function updateChatSummary(accountId, chatId, posts) {
+  const count = scheduledCount(posts);
+  State.scheduledSummary.set(summaryKey(accountId, chatId), {
+    chat_id: Number(chatId),
+    count,
+    nearest: count && posts.length ? posts[0].timestamp : null,
+  });
+  if (String(State.accountId) === String(accountId)) renderChatList();
 }
 
 const LOCK_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
@@ -232,20 +328,33 @@ function renderChatList() {
     list.innerHTML = '<div class="chat-list-empty">Чаты не найдены</div>';
     return;
   }
+  const openHint = State.openOnDoubleClick ? "Двойной клик — открыть календарь" : "Клик — открыть календарь";
+  const openChat = (chat) => {
+    if (chat.can_schedule) {
+      openTab(chat);
+    } else {
+      toast("Недостаточно прав: отложка доступна создателю или админу с правом публикации, а также в «Избранном»", "warning");
+    }
+  };
   for (const chat of visible) {
     const item = document.createElement("div");
-    item.className = "chat-item" + (chat.can_schedule ? "" : " locked");
-    item.title = chat.can_schedule ? "Двойной клик — открыть календарь" : "Отложенные посты недоступны в этом чате";
+    const key = State.accountId + ":" + chat.id;
+    const active = State.activeTab === key;
+    const summary = State.scheduledSummary.get(summaryKey(State.accountId, chat.id));
+    const count = summary && summary.count > 0 ? summary.count : 0;
+    item.className = "chat-item" + (chat.can_schedule ? "" : " locked") + (active ? " active" : "");
+    const hint = chat.can_schedule ? openHint : "Отложенные посты недоступны в этом чате";
+    item.title = count ? summaryText(summary) + " · " + hint : hint;
     item.innerHTML =
-      avatarHtml(chat.title, null, false) +
+      chatAvatarHtml(chat) +
       '<span class="chat-title">' + esc(chat.title) + '</span>' +
+      (count ? '<span class="chat-badge">' + (count > 99 ? "99+" : count) + '</span>' : "") +
       (chat.can_schedule ? "" : '<span class="lock-icon">' + LOCK_SVG + '</span>');
+    item.addEventListener("click", () => {
+      if (!State.openOnDoubleClick) openChat(chat);
+    });
     item.addEventListener("dblclick", () => {
-      if (chat.can_schedule) {
-        openTab(chat);
-      } else {
-        toast("Недостаточно прав: отложка доступна создателю или админу с правом публикации, а также в «Избранном»", "warning");
-      }
+      if (State.openOnDoubleClick) openChat(chat);
     });
     list.appendChild(item);
   }
@@ -262,6 +371,8 @@ function openTab(chat) {
       title: chat.title,
       posts: [],
       loaded: false,
+      loading: false,
+      fresh: true,
     };
     State.tabs.push(tab);
   }
@@ -272,12 +383,24 @@ function openTab(chat) {
 }
 
 async function loadTabPosts(tab) {
+  if (tab.loading) return;
+  tab.loading = true;
   try {
     const data = await api("/api/accounts/" + tab.accountId + "/chats/" + tab.chatId + "/scheduled");
     tab.posts = data.posts;
     tab.loaded = true;
+    updateChatSummary(tab.accountId, tab.chatId, tab.posts);
+    if (tab.fresh) {
+      tab.fresh = false;
+      if (tab.posts.length && State.activeTab === tab.key) {
+        Calendar.focusNearest(tab.posts[0].timestamp);
+      }
+    }
   } catch (err) {
+    tab.fresh = false;
     reportError(err);
+  } finally {
+    tab.loading = false;
   }
   if (State.activeTab === tab.key) {
     Calendar.render();
@@ -362,6 +485,7 @@ function renderTabs() {
     }
     container.appendChild(element);
   }
+  renderChatList();
 }
 
 function openAccountModal(prefillPhone) {
@@ -603,6 +727,8 @@ async function openSettings() {
     '<div class="field"><label>API_HASH</label><input type="text" data-role="api-hash" autocomplete="off"></div>' +
     '</div>' +
     '<div><button class="btn btn-ghost" data-act="save-config">Сохранить подключение</button></div>' +
+    '<div class="modal-section-title">Интерфейс</div>' +
+    '<label class="filter-row"><input type="checkbox" data-role="dblclick"><span>Открывать чат двойным кликом</span></label>' +
     '<div class="modal-section-title">Аккаунты</div>' +
     '<div data-role="accounts"></div>' +
     '<div class="modal-actions">' +
@@ -614,6 +740,13 @@ async function openSettings() {
   const modal = handle.modal;
   modal.querySelector('[data-role="api-id"]').value = config.api_id || "";
   modal.querySelector('[data-role="api-hash"]').value = config.api_hash || "";
+  const dblclickInput = modal.querySelector('[data-role="dblclick"]');
+  dblclickInput.checked = State.openOnDoubleClick;
+  dblclickInput.addEventListener("change", () => {
+    State.openOnDoubleClick = dblclickInput.checked;
+    localStorage.setItem("tp_dblclick", dblclickInput.checked ? "1" : "0");
+    renderChatList();
+  });
 
   const renderList = () => {
     const holder = modal.querySelector('[data-role="accounts"]');
@@ -666,37 +799,59 @@ function applyTheme(theme) {
 
 function init() {
   applyTheme(localStorage.getItem("tp_theme") || "dark");
+  const MIN_HOURS = 200;
+  const MAX_HOURS = 600;
+  const MIN_CALENDAR = 360;
+  const sidebarWidth = () => (document.body.classList.contains("sidebar-collapsed") ? 44 : 300);
+  const hoursMax = () => Math.max(
+    MIN_HOURS,
+    Math.min(MAX_HOURS, window.innerWidth - sidebarWidth() - MIN_CALENDAR - 6)
+  );
+  const clampHours = (value) => Math.min(Math.max(Math.round(value) || 280, MIN_HOURS), hoursMax());
+  const currentHoursWidth = () => parseInt(getComputedStyle(document.documentElement).getPropertyValue("--hours-w"), 10) || 280;
+  const applyHoursWidth = (value) => {
+    document.documentElement.style.setProperty("--hours-w", clampHours(value) + "px");
+  };
   const applySidebar = (collapsed) => {
     document.body.classList.toggle("sidebar-collapsed", collapsed);
     localStorage.setItem("tp_sidebar", collapsed ? "1" : "0");
+    applyHoursWidth(currentHoursWidth());
+  };
+  const applyHoursSide = (side) => {
+    document.body.classList.toggle("hours-left", side === "left");
+    localStorage.setItem("tp_hours_side", side === "left" ? "left" : "right");
+    applyHoursWidth(currentHoursWidth());
   };
   document.getElementById("sidebar-collapse").addEventListener("click", () => applySidebar(true));
   document.getElementById("sidebar-expand").addEventListener("click", () => applySidebar(false));
   applySidebar(localStorage.getItem("tp_sidebar") === "1");
   const splitter = document.getElementById("splitter");
-  const applyHoursWidth = (width) => {
-    document.documentElement.style.setProperty("--hours-w", width + "px");
-  };
-  const savedWidth = parseInt(localStorage.getItem("tp_hours_w") || "280", 10);
-  applyHoursWidth(Math.min(Math.max(savedWidth, 200), 600));
+  applyHoursWidth(parseInt(localStorage.getItem("tp_hours_w") || "280", 10));
+  applyHoursSide(localStorage.getItem("tp_hours_side") === "left" ? "left" : "right");
+  document.getElementById("hours-side").addEventListener("click", () => {
+    applyHoursSide(document.body.classList.contains("hours-left") ? "right" : "left");
+  });
   splitter.addEventListener("mousedown", (event) => {
     event.preventDefault();
     splitter.classList.add("active");
     document.body.classList.add("resizing");
+    const fromLeft = document.body.classList.contains("hours-left");
     const onMove = (moveEvent) => {
-      applyHoursWidth(Math.min(Math.max(window.innerWidth - moveEvent.clientX, 200), 600));
+      applyHoursWidth(fromLeft
+        ? moveEvent.clientX - sidebarWidth()
+        : window.innerWidth - moveEvent.clientX);
     };
     const onUp = () => {
       splitter.classList.remove("active");
       document.body.classList.remove("resizing");
       document.removeEventListener("mousemove", onMove);
       document.removeEventListener("mouseup", onUp);
-      const current = parseInt(getComputedStyle(document.documentElement).getPropertyValue("--hours-w"), 10);
-      localStorage.setItem("tp_hours_w", String(current || 280));
+      localStorage.setItem("tp_hours_w", String(currentHoursWidth()));
     };
     document.addEventListener("mousemove", onMove);
     document.addEventListener("mouseup", onUp);
   });
+  window.addEventListener("resize", () => applyHoursWidth(currentHoursWidth()));
   document.getElementById("theme-toggle").addEventListener("click", () => {
     const current = document.documentElement.getAttribute("data-theme");
     applyTheme(current === "dark" ? "light" : "dark");

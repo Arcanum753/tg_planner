@@ -1,3 +1,4 @@
+import logging
 import os
 import shutil
 import uuid
@@ -38,6 +39,8 @@ app = Flask(__name__)
 app.config["SECRET_KEY"] = os.getenv("FLASK_SECRET_KEY") or "tg-planner-local-secret"
 app.config["MAX_CONTENT_LENGTH"] = 21 * 1024 * 1024 * 1024
 
+logger = logging.getLogger(__name__)
+
 
 def ok(data=None):
     payload = {"ok": True}
@@ -63,6 +66,7 @@ def api_view(view):
         except (TypeError, ValueError):
             return fail("Некорректные параметры запроса")
         except Exception as exc:
+            logger.exception("Необработанная ошибка запроса")
             return fail(str(exc) or "Внутренняя ошибка сервера", status=500)
     return wrapper
 
@@ -184,6 +188,17 @@ def get_dialogs(account_id):
 def get_scheduled(account_id, chat_id):
     require_configured()
     return ok({"posts": service.get_scheduled(account_id, int(chat_id))})
+
+
+@app.route("/api/accounts/<account_id>/scheduled-summary")
+@api_view
+def get_scheduled_summary(account_id):
+    require_configured()
+    refresh = request.args.get("refresh") == "1"
+    chat_id = request.args.get("chat_id", "").strip()
+    return ok({"summary": service.get_scheduled_summary(
+        account_id, refresh, int(chat_id) if chat_id else None,
+    )})
 
 
 @app.route("/api/posts", methods=["POST"])

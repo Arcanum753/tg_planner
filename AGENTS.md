@@ -58,6 +58,17 @@
 - `phone_code_hash` хранится только в памяти (`AccountManager.code_hashes`), не персистится.
 - `account_id` = имя файла сессии = цифры телефона без `+`.
 - Альбомы: фото+видео уходят одним альбомом, документы — отдельным; caption только у первого альбома.
+  `client.send_file` при передаче списка файлов возвращает `List[Message]` — id собирать через
+  `created_ids()`, не индексировать результат напрямую.
+- Список чатов: бейдж отложки и ближайшее время — из `GET /api/accounts/<id>/scheduled-summary`
+  (`?chat_id=` — точечное обновление одного чата, `?refresh=1` — сброс кэша). Это по одному
+  `GetScheduledHistory` на чат с `can_schedule`, поэтому кэш `SUMMARY_TTL=120`, параллельность 4,
+  при любой мутации постов кэш аккаунта сбрасывается.
+- Открытие чата: первый клик создаёт вкладку и ставит курсор календаря на ближайший отложенный пост;
+  если он вне текущего периода «День»/«Неделя» — вид переключается на «Месяц» без записи в `tp_view`.
+  По умолчанию чат открывается одним кликом, двойной клик включается настройкой `tp_dblclick`.
+- Шкала дня: ширина панели клампится по окну `200…min(600, окно − сайдбар − 360 − 6)`, сторона
+  панели — `tp_hours_side` (`right`/`left`), колонки сетки `#app` заданы явно через `grid-column`.
 - Месяц: клик по числу только выбирает день (обновляет шкалу справа), модалку не открывает.
   Создание поста — DnD, виды День/Неделя или шкала дня.
 - Шкала дня всегда 24 строки; точность 30/20/15/10/5 делит строку часа на столбцы, клик/drop
@@ -70,7 +81,8 @@
 
 ## Состояние UI (localStorage)
 
-`tp_theme`, `tp_account`, `tp_admin_filter`, `tp_view`, `tp_precision`, `tp_sidebar`, `tp_hours_w`.
+`tp_theme`, `tp_account`, `tp_admin_filter`, `tp_view`, `tp_precision`, `tp_sidebar`, `tp_hours_w`,
+`tp_dblclick`, `tp_hours_side`.
 
 ## Проверка перед коммитом
 
@@ -81,7 +93,8 @@ python -c "import esprima, io; [esprima.parseScript(io.open('static/js/'+f, enco
 python app.py
 ```
 
-Смоук: `GET /api/config`, `GET /`, `GET /api/grids`, статика `/static/js/*.js`, `/static/css/style.css`.
+Смоук: `GET /api/config`, `GET /`, `GET /api/grids`, `GET /api/accounts/<id>/scheduled-summary`,
+статика `/static/js/*.js`, `/static/css/style.css`.
 Проверить также, что все `getElementById` из JS присутствуют в `templates/index.html`.
 
 Юнит-проверки `markdown_parser` (вручную или скриптом): каждый из 7 стилей, вложенность, эмодзи/суррогаты,

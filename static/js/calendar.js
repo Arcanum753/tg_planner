@@ -42,6 +42,28 @@ const Calendar = {
     });
   },
 
+  focusNearest(timestamp) {
+    const target = new Date(timestamp * 1000);
+    const previous = Calendar.cursor;
+    let visible = false;
+    if (Calendar.view === "day") {
+      visible = Calendar.dateKey(previous) === Calendar.dateKey(target);
+    } else if (Calendar.view === "week") {
+      const start = new Date(Calendar.monday(previous).getTime());
+      const end = new Date(start);
+      end.setDate(end.getDate() + 7);
+      visible = target.getTime() >= start.getTime() && target.getTime() < end.getTime();
+    } else if (Calendar.view === "month") {
+      visible = previous.getFullYear() === target.getFullYear() && previous.getMonth() === target.getMonth();
+    } else {
+      visible = previous.getFullYear() === target.getFullYear();
+    }
+    Calendar.cursor = target;
+    if (!visible && Calendar.view !== "month" && Calendar.view !== "year") {
+      Calendar.view = "month";
+    }
+  },
+
   navigate(direction) {
     const cursor = Calendar.cursor;
     if (Calendar.view === "day") cursor.setDate(cursor.getDate() + direction);
@@ -248,7 +270,9 @@ const Calendar = {
       emptyText.textContent = !State.configured
         ? "Укажите API_ID/API_HASH и добавьте аккаунт"
         : State.accounts.length
-          ? "Дважды кликните по чату слева, чтобы открыть календарь"
+          ? (State.openOnDoubleClick
+            ? "Дважды кликните по чату слева, чтобы открыть календарь"
+            : "Кликните по чату слева, чтобы открыть календарь")
           : "Добавьте аккаунт Telegram кнопкой «+»";
       Calendar.renderHours(null);
       return;
